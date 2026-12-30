@@ -1,0 +1,254 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="pinShot" Width="368" SizeToContent="Height" Background="Transparent" AllowsTransparency="True"
+        WindowStyle="None" ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
+        FontFamily="Microsoft YaHei UI, Segoe UI" Foreground="{DynamicResource Ink}" FontSize="14"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Surface" Color="#131921"/>
+    <SolidColorBrush x:Key="PanelFill" Color="#0D1219"/>
+    <SolidColorBrush x:Key="Ink" Color="#F2F6FC"/>
+    <SolidColorBrush x:Key="Muted" Color="#A4B3C7"/>
+    <SolidColorBrush x:Key="Accent" Color="#80CAFF"/>
+    <SolidColorBrush x:Key="OnAccent" Color="#071627"/>
+    <SolidColorBrush x:Key="Soft" Color="#1B354D"/>
+    <SolidColorBrush x:Key="Rule" Color="#2B3543"/>
+    <SolidColorBrush x:Key="KeyEdge" Color="#4A5B70"/>
+    <SolidColorBrush x:Key="KeyFill" Color="#202A37"/>
+    <SolidColorBrush x:Key="ControlEdge" Color="#697F9A"/>
+    <SolidColorBrush x:Key="Error" Color="#FF99A5"/>
+    <SolidColorBrush x:Key="Alert" Color="#381D2A"/>
+    <SolidColorBrush x:Key="Ring" Color="#D9EEFF"/>
+    <Style TargetType="ToolTip">
+      <Setter Property="Background" Value="{StaticResource KeyFill}"/>
+      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource KeyEdge}"/>
+      <Setter Property="Padding" Value="10,6"/>
+      <Setter Property="FontSize" Value="13"/>
+    </Style>
+    <Style x:Key="FocusRing" TargetType="Control">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate>
+            <Border Margin="-3" BorderBrush="{StaticResource Ring}" BorderThickness="2" CornerRadius="9"/>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="10,4"/>
+      <Setter Property="MinHeight" Value="44"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Background="{TemplateBinding Background}" BorderThickness="{TemplateBinding BorderThickness}"
+                    BorderBrush="{TemplateBinding BorderBrush}" CornerRadius="7">
+              <Grid>
+                <Border Name="Tint" CornerRadius="6"/>
+                <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Grid>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Tint" Property="Background" Value="#22D2EBFF"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Tint" Property="Background" Value="#417AAFE1"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0.56"/>
+                <Setter Property="Cursor" Value="Arrow"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Line" TargetType="Path">
+      <Setter Property="Stroke" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+      <Setter Property="StrokeThickness" Value="1.5"/>
+      <Setter Property="StrokeLineJoin" Value="Round"/>
+      <Setter Property="StrokeStartLineCap" Value="Round"/>
+      <Setter Property="StrokeEndLineCap" Value="Round"/>
+      <Setter Property="HorizontalAlignment" Value="Center"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="IsHitTestVisible" Value="False"/>
+    </Style>
+    <Style x:Key="Glyph" TargetType="Path" BasedOn="{StaticResource Line}">
+      <Setter Property="Stroke" Value="{StaticResource Muted}"/>
+      <Setter Property="Width" Value="20"/>
+      <Setter Property="Stretch" Value="Uniform"/>
+      <Setter Property="Height" Value="18"/>
+    </Style>
+    <Style x:Key="Setting" TargetType="StackPanel">
+      <Setter Property="Orientation" Value="Horizontal"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="HorizontalAlignment" Value="Left"/>
+    </Style>
+    <Style x:Key="Label" TargetType="TextBlock">
+      <Setter Property="Margin" Value="10,0,0,0"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style x:Key="KeyCap" TargetType="Border">
+      <Setter Property="CornerRadius" Value="4"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="BorderBrush" Value="{StaticResource KeyEdge}"/>
+      <Setter Property="Background" Value="{StaticResource KeyFill}"/>
+      <Setter Property="Padding" Value="4,3"/>
+      <Setter Property="MinWidth" Value="24"/>
+    </Style>
+    <Style x:Key="Hint" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource Error}"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="Margin" Value="30,0,0,8"/>
+      <Setter Property="AutomationProperties.LiveSetting" Value="Polite"/>
+    </Style>
+  </Window.Resources>
+
+  <Border CornerRadius="15" Background="{StaticResource Surface}" BorderThickness="1" BorderBrush="{StaticResource KeyEdge}">
+    <Grid KeyboardNavigation.TabNavigation="Cycle">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="52"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+
+      <Grid Name="Header" Background="Transparent">
+        <StackPanel Orientation="Horizontal" Margin="16,0,0,0" VerticalAlignment="Center">
+          <Image Name="Brand" Width="22" Height="22" RenderOptions.BitmapScalingMode="HighQuality"/>
+          <TextBlock FontSize="18" FontFamily="Segoe UI" FontWeight="SemiBold" Margin="8,0,0,1" VerticalAlignment="Center" Text="pinShot"/>
+          <Border Name="Badge" Margin="6,0,0,0" CornerRadius="4" Padding="6,3" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal">
+              <Ellipse Name="Led" Width="6" Height="6" Margin="0,0,6,0"/>
+              <TextBlock Name="Status" FontSize="12" VerticalAlignment="Center"/>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,4,0" VerticalAlignment="Center">
+          <Button Name="Min" Width="44" TabIndex="9" ToolTip="最小化" AutomationProperties.Name="最小化" Foreground="{StaticResource Muted}">
+            <Path Style="{StaticResource Line}" Data="M0,1 H12"/>
+          </Button>
+          <Button Name="Hide" Width="44" TabIndex="10" Margin="4,0,0,0" ToolTip="隐藏到托盘，图标可能在 ^ 菜单中" AutomationProperties.Name="隐藏到系统托盘" Foreground="{StaticResource Muted}">
+            <Path Style="{StaticResource Line}" Data="M1,1 L12,12 M1,12 L12,1"/>
+          </Button>
+        </StackPanel>
+      </Grid>
+
+      <ScrollViewer Grid.Row="1" Name="ContentScroll" VerticalScrollBarVisibility="Auto"
+                    HorizontalScrollBarVisibility="Disabled" Focusable="False" CanContentScroll="False">
+        <StackPanel Margin="16,0,16,4">
+          <Border Height="1" Background="{StaticResource Rule}"/>
+          <Grid MinHeight="48">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <StackPanel Style="{StaticResource Setting}">
+              <Path Style="{StaticResource Glyph}" Data="M5,1 H17 M7,1 V7 L3,11 V13 H19 V11 L15,7 V1 M11,13 V20"/>
+              <TextBlock Style="{StaticResource Label}" Text="截图并贴图"/>
+            </StackPanel>
+            <Button Grid.Column="1" Name="Edit" TabIndex="0" HorizontalAlignment="Right" VerticalAlignment="Center"
+                    Margin="4,0,-8,0" Padding="7,4" AutomationProperties.Name="修改截图并贴图">
+              <StackPanel Orientation="Horizontal">
+                <StackPanel Name="Caps" Orientation="Horizontal" VerticalAlignment="Center" TextElement.FontSize="13" TextElement.Foreground="{StaticResource Ink}"/>
+                <Path Name="Pencil" Style="{StaticResource Line}" Margin="12,0,0,0" StrokeThickness="1.35"
+                      Data="M1,10 L10,1 Q11,0 12,1 L14,3 Q15,4 14,5 L5,14 0,15Z M8,3 L12,7"/>
+                <TextBlock Name="Change" Margin="10,0,0,0" VerticalAlignment="Center" Text="取消" Visibility="Collapsed"/>
+              </StackPanel>
+            </Button>
+          </Grid>
+          <TextBlock Name="KeyHint" Style="{StaticResource Hint}" Visibility="Collapsed"/>
+          <Border Height="1" Background="{StaticResource Rule}"/>
+
+          <Grid MinHeight="48">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <StackPanel Style="{StaticResource Setting}">
+              <Path Style="{StaticResource Glyph}" Data="M6,3 H3 Q1,3 1,5 V18 Q1,20 3,20 H15 Q17,20 17,18 V5 Q17,3 15,3 H12 M6,1 H12 V5 H6Z M5,12 L8,15 13,9"/>
+              <TextBlock Style="{StaticResource Label}" Text="仅复制截图"/>
+            </StackPanel>
+            <Button Grid.Column="1" Name="ClipEdit" TabIndex="1" HorizontalAlignment="Right" VerticalAlignment="Center"
+                    Margin="4,0,-8,0" Padding="7,4" AutomationProperties.Name="修改仅复制截图">
+              <StackPanel Orientation="Horizontal">
+                <StackPanel Name="ClipCaps" Orientation="Horizontal" VerticalAlignment="Center" TextElement.FontSize="13" TextElement.Foreground="{StaticResource Ink}"/>
+                <Path Name="ClipPencil" Style="{StaticResource Line}" Margin="12,0,0,0" StrokeThickness="1.35"
+                      Data="M1,10 L10,1 Q11,0 12,1 L14,3 Q15,4 14,5 L5,14 0,15Z M8,3 L12,7"/>
+                <TextBlock Name="ClipChange" Margin="10,0,0,0" VerticalAlignment="Center" Text="取消" Visibility="Collapsed"/>
+              </StackPanel>
+            </Button>
+          </Grid>
+          <TextBlock Name="ClipKeyHint" Style="{StaticResource Hint}" Visibility="Collapsed"/>
+          <Border Height="1" Background="{StaticResource Rule}"/>
+
+          <Grid MinHeight="48">
+            <StackPanel Style="{StaticResource Setting}" ToolTip="拖动调整位置，滚轮缩放，右键复制，双击关闭">
+              <Path Style="{StaticResource Glyph}" Data="M5,0 H19 Q21,0 21,2 V13 Q21,15 19,15 H5Z M1,4 V17 Q1,19 3,19 H16 M5,12 L10,7 14,11 17,8 21,12 M17,4.5 a1,1 0 1 1 -2,0 a1,1 0 1 1 2,0"/>
+              <TextBlock Style="{StaticResource Label}" Text="桌面贴图"/>
+              <Border Name="NumberBadge" Margin="8,0,0,0" VerticalAlignment="Center">
+                <TextBlock Name="Count" FontSize="13" Foreground="{StaticResource Muted}"/>
+              </Border>
+            </StackPanel>
+            <TextBlock Name="Empty" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{StaticResource Muted}" FontSize="13" Text="暂无贴图"/>
+            <Button Name="Clear" TabIndex="3" HorizontalAlignment="Right" VerticalAlignment="Center" Content="全部关闭"
+                    Foreground="{StaticResource Error}" Margin="0,0,-8,0" Padding="7,4" FontSize="13"/>
+          </Grid>
+          <Border Height="1" Background="{StaticResource Rule}"/>
+
+          <Grid MinHeight="48">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Style="{StaticResource Setting}">
+              <Path Style="{StaticResource Glyph}" Data="M10,0 V10 M4,3 A9,9 0 1 0 16,3"/>
+              <TextBlock Style="{StaticResource Label}" Text="开机启动"/>
+            </StackPanel>
+            <Button Name="ConfirmStartup" TabIndex="4" Grid.Column="1" Content="通过 Windows 确认" HorizontalAlignment="Right"
+                    FontSize="13" Background="{StaticResource Soft}" Padding="6,4" Margin="4,0,8,0" Visibility="Collapsed"/>
+            <CheckBox Name="Startup" Grid.Column="2" TabIndex="5" FocusVisualStyle="{StaticResource FocusRing}"
+                      VerticalAlignment="Center" Cursor="Hand" AutomationProperties.Name="开机启动">
+              <CheckBox.Template>
+                <ControlTemplate TargetType="CheckBox">
+                  <Grid Background="Transparent" Height="44" Width="44">
+                    <Border Name="Track" Width="38" Height="22" CornerRadius="11" HorizontalAlignment="Right" Background="{StaticResource ControlEdge}">
+                      <Ellipse Name="Thumb" Width="16" Height="16" Fill="{StaticResource Ink}" Margin="3,0" HorizontalAlignment="Left"/>
+                    </Border>
+                  </Grid>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsChecked" Value="True">
+                      <Setter TargetName="Track" Property="Background" Value="{StaticResource Accent}"/>
+                      <Setter TargetName="Thumb" Property="Fill" Value="{StaticResource OnAccent}"/>
+                      <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
+                    </Trigger>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="Opacity" Value="0.87"/></Trigger>
+                    <Trigger Property="IsPressed" Value="True"><Setter TargetName="Thumb" Property="Width" Value="19"/></Trigger>
+                    <Trigger Property="IsEnabled" Value="False">
+                      <Setter TargetName="Track" Property="Opacity" Value="0.5"/>
+                      <Setter Property="Cursor" Value="Arrow"/>
+                    </Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </CheckBox.Template>
+            </CheckBox>
+          </Grid>
+          <TextBlock Name="StartupHint" Style="{StaticResource Hint}" Visibility="Collapsed"/>
+        </StackPanel>
+      </ScrollViewer>
+
+      <Border Grid.Row="2" Name="FooterBar" CornerRadius="0,0,14,14" Background="{StaticResource PanelFill}" BorderBrush="{StaticResource Rule}" BorderThickness="0,1,0,0" Padding="16,3,8,3">
+        <Grid MinHeight="44">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <Path Name="Info" Style="{StaticResource Glyph}" StrokeThickness="1.4" Width="17" Height="17" Data="M8,0 A8,8 0 1 1 7.99,0 M8,7 V12 M8,4 v0.4"/>
+          <TextBlock Grid.Column="1" Name="Footer" AutomationProperties.LiveSetting="Polite" Foreground="{StaticResource Muted}"
+                     VerticalAlignment="Center" FontSize="13" Margin="8,0,6,0" TextWrapping="Wrap"/>
+          <Button Grid.Column="2" TabIndex="6" Name="Quit" Foreground="{StaticResource Muted}" FontSize="13" Padding="7,4"
+                  AutomationProperties.Name="退出程序" ToolTip="退出 pinShot并关闭所有贴图" Content="退出程序"/>
+          <StackPanel Grid.Column="2" Name="ConfirmBar" Orientation="Horizontal" Visibility="Collapsed">
+            <Button Name="Proceed" TabIndex="7" Padding="8,4" FontSize="13" Foreground="{StaticResource OnAccent}" Background="{StaticResource Error}"/>
+            <Button Name="Keep" TabIndex="8" Content="取消" Foreground="{StaticResource Ink}" Padding="8,4" FontSize="13" Margin="8,0,0,0" MinWidth="48"/>
+          </StackPanel>
+        </Grid>
+      </Border>
+    </Grid>
+  </Border>
+</Window>
