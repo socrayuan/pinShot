@@ -8,6 +8,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Markup;
@@ -19,7 +20,15 @@ namespace PinShot
 {
     sealed class App : IDisposable
     {
-        const string DefaultFooter = "点击键帽修改快捷键";
+        readonly ContextMenu options;
+        readonly Popup notice;
+        readonly Func<D.Point> pointer;
+        readonly System.Windows.Threading.DispatcherTimer menuTimer = new System.Windows.Threading.DispatcherTimer {
+            Interval = TimeSpan.FromMilliseconds(75)
+        };
+        readonly System.Diagnostics.Stopwatch away = new System.Diagnostics.Stopwatch();
+        D.Point? keyboardPosition;
+        bool enteredMenu;
         readonly System.Windows.Threading.DispatcherTimer feedback = new System.Windows.Threading.DispatcherTimer {
             Interval = TimeSpan.FromSeconds(4)
         };
@@ -81,9 +90,11 @@ namespace PinShot
         Brush Paint(string name) { return (Brush)Panel.FindResource(name); }
 
         public App(Settings config, Func<D.Rectangle,D.Bitmap> capture, Action<D.Bitmap> clipboard, bool notify,
-            bool startInTray = false, Func<D.Bitmap, Task<string>> recognize = null, Action<string> copyText = null)
+            bool startInTray = false, Func<D.Bitmap, Task<string>> recognize = null, Action<string> copyText = null,
+            Func<D.Point> cursorPosition = null)
         {
             settings = config;
+            pointer = cursorPosition ?? (() => Forms.Cursor.Position);
             grab = capture;
             copy = clipboard;
             this.recognize = recognize ?? Ocr.Read;
@@ -91,13 +102,14 @@ namespace PinShot
             var assembly = Assembly.GetExecutingAssembly();
             using (var stream = assembly.GetManifestResourceStream("Panel.xaml"))
                 Panel = (Window)XamlReader.Load(stream);
-            Get<TextBlock>("Footer").Text = DefaultFooter;
-            Get<ScrollViewer>("ContentScroll").MaxHeight = Math.Max(148, SystemParameters.WorkArea.Height - 140);
+            options = Get<ContextMenu>("Options");
+            options.PlacementTarget = Get<Button>("Settings");
+            notice = Get<Popup>("Notice");
+            notice.PlacementTarget = Panel;
             feedback.Tick += delegate { ResetFeedback(); };
             icon = D.Icon.ExtractAssociatedIcon(assembly.Location);
             Panel.Icon = Imaging.CreateBitmapSourceFromHIcon(icon.Handle, Int32Rect.Empty,
                 System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
-            Get<Image>("Brand").Source = Panel.Icon;
             Panel.Closing += (s,e) => {
                 if (!Stopping)
                 {
@@ -106,7 +118,10 @@ namespace PinShot
                 }
             };
             Panel.Activated += delegate { Panel.Topmost = pins.Count > 0; RefreshStartup(); };
-            Panel.Deactivated += delegate { Panel.Topmost = false; if (recording) EndRecording(); };
+            Panel.Deactivated += delegate { Panel.Topmost = false; Dismiss(); };
+            Panel.LocationChanged += delegate { Dismiss(); };
+            Panel.StateChanged += delegate { if (Panel.WindowState == WindowState.Minimized) Dismiss(); };
+            notice.PreviewKeyDown += Record;
             Panel.PreviewKeyDown += Record;
             Panel.PreviewKeyUp += (s,e) => {
                 int vk = KeyInterop.VirtualKeyFromKey(e.Key);
@@ -116,9 +131,30 @@ namespace PinShot
                 if (e.LeftButton == MouseButtonState.Pressed) Panel.DragMove();
             };
             Get<Button>("Min").Click += delegate { Run("minimize"); };
-            Get<Button>("Hide").Click += delegate { Run("hide"); };
-            Get<Button>("Clear").Click += delegate { Ask("close_all"); };
-            Get<Button>("Quit").Click += delegate { Ask("quit"); };
+            Get<Button>("Close").Click += delegate { Run("hide"); };
+            Get<Button>("Settings").Click += delegate {
+                Run("menu", "settings");
+                if (InputManager.Current.MostRecentInputDevice is KeyboardDevice) keyboardPosition = pointer();
+            };
+            menuTimer.Tick += CheckMenuPointer;
+            options.PreviewKeyDown += delegate { keyboardPosition = pointer(); };
+            options.Opened += delegate {
+                if (recording) EndRecording();
+                CancelPrompt(false);
+                ResetFeedback();
+                RefreshStartup();
+                Get<Button>("Settings").Background = Paint("Soft");
+                enteredMenu = false;
+                keyboardPosition = null;
+                away.Restart();
+                menuTimer.Start();
+            };
+            options.Closed += delegate {
+                menuTimer.Stop();
+                Get<Button>("Settings").Background = Brushes.Transparent;
+            };
+            Get<MenuItem>("Clear").Click += delegate { Ask("close_all"); };
+            Get<MenuItem>("Quit").Click += delegate { Ask("quit"); };
             Get<Button>("Keep").Click += delegate { CancelPrompt(true); };
             Get<Button>("Proceed").Click += delegate {
                 var action = pendingAction;
@@ -126,11 +162,9 @@ namespace PinShot
                 if (action == "quit") Stop();
                 if (action == "close_all") { Run("close","all"); Get<Button>("Edit").Focus(); }
             };
-            Get<CheckBox>("Startup").Click += (s,e) => {
-                Run("startup", Get<CheckBox>("Startup").IsChecked == true ? "on" : "off");
-                RefreshStartup();
-            };
-            Get<Button>("ConfirmStartup").Click += delegate {
+            Get<MenuItem>("StartupOn").Click += delegate { Run("startup", "on"); };
+            Get<MenuItem>("StartupOff").Click += delegate { Run("startup", "off"); };
+            Get<MenuItem>("ConfirmStartup").Click += delegate {
                 if (pendingStartup != null) Run("startup", pendingStartup, "confirm");
             };
             var handle = new WindowInteropHelper(Panel).EnsureHandle();
@@ -144,7 +178,7 @@ namespace PinShot
             menu.Items.Add("打开 pinShot", null, (s,e) => Run("show"));
             menu.Items.Add(new Forms.ToolStripSeparator());
             pinCapture = new Forms.ToolStripMenuItem("截图并贴图", null, (s,e) => Run("capture", "select"));
-            clipCapture = new Forms.ToolStripMenuItem("仅复制截图", null, (s,e) => Run("capture", "clipboard", "select"));
+            clipCapture = new Forms.ToolStripMenuItem("仅截图", null, (s,e) => Run("capture", "clipboard", "select"));
             menu.Items.Add(pinCapture);
             menu.Items.Add(clipCapture);
             menu.Items.Add("全屏截图并贴图", null, (s,e) => Run("capture", "full"));
@@ -161,6 +195,34 @@ namespace PinShot
             Refresh();
             RefreshStartup();
             if (!startInTray) Panel.Show();
+        }
+
+        static bool ContainsPointer(UIElement element, D.Point screen)
+        {
+            if (element == null || !element.IsVisible || PresentationSource.FromVisual(element) == null) return false;
+            var local = element.PointFromScreen(new Point(screen.X, screen.Y));
+            return new Rect(element.RenderSize).Contains(local);
+        }
+
+        void CheckMenuPointer(object sender, EventArgs e)
+        {
+            var position = pointer();
+            if (keyboardPosition == position)
+            {
+                away.Restart();
+                return;
+            }
+            keyboardPosition = null;
+            // The submenu is a separate popup window. Menu mouse capture alone cannot tell us which surface is under the pointer.
+            var startup = Get<MenuItem>("Startup");
+            var popup = startup.IsSubmenuOpen ? startup.Template.FindName("PART_Popup", startup) as Popup : null;
+            if (ContainsPointer(options, position) || (popup != null && ContainsPointer(popup.Child, position)))
+            {
+                enteredMenu = true;
+                away.Restart();
+            }
+            else if (away.ElapsedMilliseconds >= (enteredMenu ? 300 : 1000))
+                options.IsOpen = false;
         }
 
         void RecoverPanel()
@@ -182,9 +244,18 @@ namespace PinShot
             var button = Get<Button>(name);
             button.Click += delegate {
                 if (editing == key) EndRecording();
-                else { CancelPrompt(false); ResetFeedback(); editing = key; Refresh(); }
+                else Run("edit", key == shortcut ? "pin" : "clipboard");
             };
             button.LostKeyboardFocus += delegate { if (editing == key) EndRecording(); };
+        }
+
+        void Dismiss()
+        {
+            menuTimer.Stop();
+            options.IsOpen = false;
+            CancelPrompt(false);
+            if (recording) EndRecording();
+            ResetFeedback();
         }
 
         void Stop()
@@ -195,18 +266,16 @@ namespace PinShot
 
         void Ask(string action)
         {
+            Dismiss();
             if (pins.Count == 0)
             {
                 if (action == "quit") Stop();
                 return;
             }
             if (!Panel.IsVisible || Panel.WindowState == WindowState.Minimized) ShowPanel();
-            ResetFeedback();
             pendingAction = action;
             Get<StackPanel>("ConfirmBar").Visibility = Visibility.Visible;
-            Get<Button>("Quit").Visibility = Visibility.Collapsed;
             Get<Button>("Proceed").Content = action == "quit" ? "确认退出" : "确认关闭";
-            Get<Border>("FooterBar").Background = Paint("Alert");
             Footer((action == "quit" ? "退出并关闭 " : "关闭 ") + pins.Count + " 张贴图？无法恢复。", "Error");
             Get<Button>("Keep").Focus();
         }
@@ -214,13 +283,10 @@ namespace PinShot
         void CancelPrompt(bool focus)
         {
             if (pendingAction == null) return;
-            string previous = pendingAction;
             pendingAction = null;
             Get<StackPanel>("ConfirmBar").Visibility = Visibility.Collapsed;
-            Get<Button>("Quit").Visibility = Visibility.Visible;
-            Get<Border>("FooterBar").Background = Paint("PanelFill");
             ResetFeedback();
-            if (focus) Get<Button>(previous == "quit" ? "Quit" : "Clear").Focus();
+            if (focus) Get<Button>("Settings").Focus();
         }
 
         IntPtr HotkeyMessage(IntPtr handle, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -276,94 +342,64 @@ namespace PinShot
             SaveKey(KeyInterop.VirtualKeyFromKey(key));
         }
 
-        void EndRecording() { editing = null; Refresh(); }
+        void EndRecording()
+        {
+            editing = null;
+            ResetFeedback();
+            Refresh();
+        }
 
         void RefreshStartup()
         {
             var state = settings.Startup;
-            if (state == pendingStartup || state == "unavailable" || state == "conflict")
-            {
-                pendingStartup = null;
-                Get<Button>("ConfirmStartup").Visibility = Visibility.Collapsed;
-            }
-            var toggle = Get<CheckBox>("Startup");
-            toggle.IsChecked = state == "on";
-            toggle.IsEnabled = state != "conflict" && state != "unavailable";
-            var hint = Get<TextBlock>("StartupHint");
-            hint.Foreground = Paint(toggle.IsEnabled ? "Muted" : "Error");
-            hint.Text = pendingStartup != null ? "操作未完成，请通过 Windows 确认" :
+            var startup = Get<MenuItem>("Startup");
+            startup.IsEnabled = state != "conflict" && state != "unavailable";
+            if (state == pendingStartup || !startup.IsEnabled) pendingStartup = null;
+            Get<MenuItem>("ConfirmStartup").Visibility = pendingStartup == null ? Visibility.Collapsed : Visibility.Visible;
+            Get<MenuItem>("StartupOn").IsChecked = state == "on";
+            Get<MenuItem>("StartupOff").IsChecked = state == "off";
+            string hint = pendingStartup != null ? "操作未完成，请通过 Windows 确认" :
                 state == "conflict" ? "同名启动项已被其他程序使用" :
                 state == "unavailable" ? "无法读取 Windows 启动项" :
                 state == "other_path" ? "启动项指向旧位置，开启后更新为当前路径" :
                 "登录 Windows 后在系统托盘运行";
-            if (pendingStartup != null) hint.Foreground = Paint("Error");
-            hint.Visibility = pendingStartup != null || !toggle.IsEnabled || state == "other_path"
-                ? Visibility.Visible : Visibility.Collapsed;
-            toggle.ToolTip = hint.Text;
-            AutomationProperties.SetHelpText(toggle, hint.Text);
+            startup.ToolTip = state == "on" || state == "off" ? null : hint;
+            AutomationProperties.SetHelpText(startup, hint);
         }
 
         void Refresh()
         {
-            bool active = shortcut.Active && clipShortcut.Active;
-            Get<TextBlock>("Status").Text = active ? "已就绪" : "请检查快捷键";
-            Get<Border>("Badge").Background = active ? Brushes.Transparent : Paint("Alert");
-            Get<TextBlock>("Status").Foreground = Paint(active ? "Muted" : "Error");
-            Get<System.Windows.Shapes.Ellipse>("Led").Fill = Paint(active ? "Accent" : "Error");
-            RefreshEditor(shortcut, "", "截图并贴图", pinCapture);
-            RefreshEditor(clipShortcut, "Clip", "仅复制截图", clipCapture);
-            Get<TextBlock>("Count").Text = pins.Count + " 张";
-            Get<TextBlock>("Empty").Visibility = pins.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            Get<Border>("NumberBadge").Visibility = Get<Button>("Clear").Visibility =
-                pins.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-            AutomationProperties.SetName(Get<Button>("Clear"), "关闭全部 " + pins.Count + " 张贴图");
-            clearPins.Enabled = Get<Button>("Clear").IsEnabled = pins.Count > 0;
+            RefreshEditor(shortcut, "Edit", "截图并贴图", pinCapture);
+            RefreshEditor(clipShortcut, "ClipEdit", "仅截图", clipCapture);
+            var clear = Get<MenuItem>("Clear");
+            clear.InputGestureText = pins.Count + " 张";
+            clear.ToolTip = pins.Count == 0 ? "暂无贴图" : "关闭全部 " + pins.Count + " 张贴图";
+            AutomationProperties.SetName(clear, "桌面贴图，" + clear.ToolTip);
+            clearPins.Enabled = clear.IsEnabled = pins.Count > 0;
             if (pins.Count == 0) Panel.Topmost = false;
         }
 
-        void RefreshEditor(Shortcut key, string prefix, string description, Forms.ToolStripMenuItem item)
+        void RefreshEditor(Shortcut key, string name, string description, Forms.ToolStripMenuItem item)
         {
             bool listening = editing == key;
-            bool active = key.Active;
-            var edit = Get<Button>(prefix + "Edit");
-            edit.Background = listening ? Paint("Soft") : Brushes.Transparent;
-            edit.BorderBrush = listening ? Paint("Accent") : Brushes.Transparent;
-            var hint = Get<TextBlock>(prefix + "KeyHint");
-            hint.Foreground = Paint(listening ? "Accent" : (!active || key.Storage == "session" ? "Error" : "Muted"));
-            hint.Text = listening ? "按下新组合键，按 Esc 取消" :
-                (!active ? "请点击快捷键，换用其他组合键" :
-                    key.Storage == "session" ? "仅本次运行有效，点击快捷键可重试保存" : description);
-            hint.Visibility = !listening && (!active || key.Storage == "session")
-                ? Visibility.Visible : Visibility.Collapsed;
-            edit.ToolTip = listening ? hint.Text : "修改快捷键  ·  " + key.Value;
-            AutomationProperties.SetName(edit, listening ? "取消录入快捷键" : "修改“" + description + "”快捷键，当前为 " + key.Value);
-            AutomationProperties.SetHelpText(edit, hint.Text);
-            Get<System.Windows.Shapes.Path>(prefix + "Pencil").Visibility = listening ? Visibility.Collapsed : Visibility.Visible;
-            Get<TextBlock>(prefix + "Change").Visibility = listening ? Visibility.Visible : Visibility.Collapsed;
-            AutomationProperties.SetAcceleratorKey(edit, active ? key.Value : "");
-            item.ShortcutKeyDisplayString = active ? key.Value : "";
-            var caps = Get<StackPanel>(prefix + "Caps");
-            caps.Children.Clear();
-            if (listening)
-            {
-                caps.Children.Add(new TextBlock { Text = "按下新组合键" });
-                return;
-            }
-            var style = (Style)Panel.FindResource("KeyCap");
-            foreach (string part in key.Value.Split('+'))
-            {
-                caps.Children.Add(new Border {
-                    Style = style, Margin = new Thickness(caps.Children.Count == 0 ? 0 : 4,0,0,0),
-                    Child = new TextBlock { Text = part == "PrintScreen" ? "PrtSc" : part,
-                        HorizontalAlignment = HorizontalAlignment.Center, FontFamily = new FontFamily("Consolas") }
-                });
-            }
+            var edit = Get<Button>(name);
+            bool warning = !key.Active || key.Storage == "session";
+            edit.Tag = listening ? "recording" : null;
+            edit.Foreground = Paint(warning ? "Error" : "Ink");
+            string hint = !key.Active ? "快捷键不可用，请单击更换" :
+                key.Storage == "session" ? "仅本次运行有效，单击可重试保存" : "单击修改快捷键";
+            var tip = (ToolTip)edit.ToolTip;
+            tip.Content = description + "    " + key.Value + (warning ? "\n" + hint : "");
+            ToolTipService.SetIsEnabled(edit, !listening);
+            AutomationProperties.SetName(edit, description + "，" + key.Value);
+            AutomationProperties.SetHelpText(edit, listening ? "按下新组合键，按 Esc 取消" : hint);
+            AutomationProperties.SetAcceleratorKey(edit, key.Active ? key.Value : "");
+            item.ShortcutKeyDisplayString = key.Active ? key.Value : "";
         }
 
         void HidePanel()
         {
-            CancelPrompt(false);
-            if (recording) EndRecording();
+            Dismiss();
             Panel.Hide();
         }
 
@@ -379,8 +415,9 @@ namespace PinShot
         {
             var label = Get<TextBlock>("Footer");
             label.Text = text;
-            label.Foreground = Get<System.Windows.Shapes.Path>("Info").Stroke = Paint(color);
-            if (text != DefaultFooter) Announce(label);
+            label.Foreground = Paint(color);
+            notice.IsOpen = Panel.IsVisible && Panel.WindowState != WindowState.Minimized;
+            Announce(label);
         }
 
         static void Announce(TextBlock label)
@@ -393,7 +430,7 @@ namespace PinShot
         void ResetFeedback()
         {
             feedback.Stop();
-            if (pendingAction == null) Footer(DefaultFooter, "Muted");
+            if (pendingAction == null) notice.IsOpen = false;
         }
 
         void Message(string message, bool success = false)
@@ -401,7 +438,7 @@ namespace PinShot
             CancelPrompt(false);
             feedback.Stop();
             Footer(message, success ? "Accent" : "Error");
-            if (success) feedback.Start();
+            feedback.Start();
             if (!success && !Panel.IsVisible && tray != null) tray.Warn(message);
         }
 
@@ -417,19 +454,28 @@ namespace PinShot
 
         static object Rect(D.Rectangle r) { return new { x = r.X, y = r.Y, width = r.Width, height = r.Height }; }
 
+        object ToolbarBounds()
+        {
+            if (!Panel.IsVisible || Panel.WindowState == WindowState.Minimized) return null;
+            var origin = Panel.PointToScreen(new Point());
+            var end = Panel.PointToScreen(new Point(Panel.ActualWidth, Panel.ActualHeight));
+            return Rect(D.Rectangle.FromLTRB((int)origin.X, (int)origin.Y, (int)end.X, (int)end.Y));
+        }
+
         object Status()
         {
             var startup = settings.Startup;
-            return new { hotkey = shortcut.Value, hotkeyActive = shortcut.Active,
+            return new { version = Protocol.Version, hotkey = shortcut.Value, hotkeyActive = shortcut.Active,
                 hotkeyStorage = shortcut.Storage,
                 clipboardHotkey = clipShortcut.Value, clipboardHotkeyActive = clipShortcut.Active,
                 clipboardHotkeyStorage = clipShortcut.Storage,
+                openMenu = !options.IsOpen ? null : Get<MenuItem>("Startup").IsSubmenuOpen ? "startup" : "settings",
                 editingMode = !recording ? null : editing == clipShortcut ? "clipboard" : "pin",
                 lastSelectionMode = lastSelection == "none" ? null : selectionClipboard ? "clipboard" : "pin",
                 trayRegistered = tray != null && tray.Registered, trayLocated = tray != null && tray.Located,
                 trayError = tray == null ? 0 : tray.LastError,
                 startup = startup == "on", startupState = startup,
-                visible = Panel.IsVisible, editingHotkey = recording, pendingAction, pendingStartup,
+                visible = Panel.IsVisible, toolbar = ToolbarBounds(), editingHotkey = recording, pendingAction, pendingStartup,
                 minimized = Panel.WindowState == WindowState.Minimized, selecting = selector != null,
                 lastSelection, lastSelectedId, lastCopy, desktop = Rect(Forms.SystemInformation.VirtualScreen),
                 screens = Forms.Screen.AllScreens.Select(s => Rect(s.Bounds)).ToArray(),
@@ -450,26 +496,17 @@ namespace PinShot
             {
                 if (ex.Code.StartsWith("startup_"))
                 {
-                    pendingStartup = ex.Code == "startup_failed" ? args[1] : null;
+                    pendingStartup = ex.Code == "startup_failed" && args[0] == "startup" ? args[1] : null;
                     RefreshStartup();
-                    Get<Button>("ConfirmStartup").Visibility = pendingStartup == null ? Visibility.Collapsed : Visibility.Visible;
-                    var warning = Get<TextBlock>("StartupHint");
-                    if (ex.Code == "startup_conflict" && warning.IsVisible)
-                    {
-                        CancelPrompt(false);
-                        ResetFeedback();
-                        Announce(warning);
-                    }
-                    else Message(ex.Message);
+                    Message(pendingStartup == null ? ex.Message : "操作未完成，请在开机启动菜单中选择「通过 Windows 确认」。");
                 }
                 else if (ex.Code.Contains("hotkey"))
                 {
-                    string prefix = args.Length == 3 && args[1] == "clipboard" ? "Clip" : "";
-                    var hint = Get<TextBlock>(prefix + "KeyHint");
-                    hint.Text = ex.Code == "invalid_hotkey" ? "请用 Ctrl 或 Alt 加字母、数字，或按功能键" : ex.Message;
-                    hint.Foreground = Paint("Error");
-                    AutomationProperties.SetHelpText(Get<Button>(prefix + "Edit"), hint.Text);
-                    if (recording && (editing == clipShortcut) == (prefix == "Clip")) { hint.Visibility = Visibility.Visible; Announce(hint); }
+                    if (recording)
+                    {
+                        AutomationProperties.SetHelpText(Get<Button>(editing == shortcut ? "Edit" : "ClipEdit"), ex.Message);
+                        Footer(ex.Message, "Error");
+                    }
                     else Message(ex.Message);
                 }
                 else if (!ocr && (ex.Code == "clipboard_busy" || ex.Code == "tray_unavailable" || ex.Code.EndsWith("_failed")))
@@ -556,14 +593,51 @@ namespace PinShot
             if (n == 1 && verb == "quit") { Stopping = true; return new { stopping = true }; }
             if (n == 1 && verb == "cancel")
             {
+                if (options.IsOpen) { options.IsOpen = false; return Status(); }
                 if (pendingAction != null) { CancelPrompt(true); return Status(); }
                 if (recording) { EndRecording(); return Status(); }
-                if (selector == null) throw new Fault("not_selecting", "当前没有进行框选、快捷键录入或关闭确认。");
+                if (selector == null) throw new Fault("not_selecting", "当前没有打开的菜单、框选、快捷键录入或关闭确认。");
                 selector.Cancel();
                 return Status();
             }
             if (selector != null) throw new Fault("selecting", "请先结束或取消当前框选。");
             if (n == 1 && verb == "show") { ShowPanel(); return Status(); }
+            if (n == 4 && verb == "move" && args[1] == "toolbar")
+            {
+                var origin = new D.Point(Number(args[2]), Number(args[3]));
+                if (!Forms.Screen.AllScreens.Any(screen => screen.Bounds.Contains(origin)))
+                    throw new Fault("offscreen", "工具条左上角须位于屏幕内。");
+                ShowPanel();
+                Desktop.PlaceWindow(new WindowInteropHelper(Panel).Handle, new D.Rectangle(origin, D.Size.Empty), true);
+                return Status();
+            }
+            if (n == 2 && verb == "edit" && (args[1] == "pin" || args[1] == "clipboard"))
+            {
+                Dismiss();
+                ShowPanel();
+                var button = Get<Button>(args[1] == "pin" ? "Edit" : "ClipEdit");
+                if (!button.Focus()) throw new Fault("focus_failed", "无法聚焦工具条，请切换到 pinShot 后重试。");
+                editing = args[1] == "pin" ? shortcut : clipShortcut;
+                Refresh();
+                Footer("按下新组合键，按 Esc 取消", "Ink");
+                return Status();
+            }
+            if (n == 2 && verb == "menu" && (args[1] == "settings" || args[1] == "startup"))
+            {
+                Dismiss();
+                ShowPanel();
+                RefreshStartup();
+                var startup = Get<MenuItem>("Startup");
+                if (args[1] == "startup" && !startup.IsEnabled)
+                    throw new Fault(settings.Startup == "conflict" ? "startup_conflict" : "startup_failed", (string)startup.ToolTip);
+                options.IsOpen = true;
+                if (args[1] == "startup")
+                {
+                    startup.Focus();
+                    startup.IsSubmenuOpen = true;
+                }
+                return Status();
+            }
             if (n == 2 && verb == "tray" && args[1] == "repair")
             {
                 if (tray == null || !tray.Ensure())
@@ -591,11 +665,10 @@ namespace PinShot
                 if (!other.Active && other.Value != value)
                 {
                     try { other.Set(other.Value, false); }
-                    catch (Fault) { /* The other row remains available for editing. */ }
+                    catch (Fault) { /* The other button remains available for editing. */ }
                 }
                 EndRecording();
-                Message(target.Storage == "session" ? "快捷键仅本次运行有效，请检查保存权限。" :
-                    "快捷键已保存。", target.Storage != "session");
+                if (target.Storage == "session") Message("快捷键仅本次运行有效，请检查保存权限。");
                 return Status();
             }
             if (verb == "startup" && (n == 2 || (n == 3 && args[2] == "confirm")) &&
@@ -603,7 +676,6 @@ namespace PinShot
             {
                 settings.SetStartup(args[1] == "on", n == 3);
                 pendingStartup = null;
-                Get<Button>("ConfirmStartup").Visibility = Visibility.Collapsed;
                 RefreshStartup();
                 Message(args[1] == "on" ? "已开启开机启动，下次登录时将在托盘运行。" : "已关闭开机启动。", true);
                 return Status();
@@ -753,7 +825,7 @@ namespace PinShot
 
         public void Dispose()
         {
-            feedback.Stop();
+            Dismiss();
             Stopping = true;
             if (selector != null) selector.Cancel();
             foreach (var p in pins.Values.ToArray()) p.Close();

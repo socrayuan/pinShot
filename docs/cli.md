@@ -16,6 +16,8 @@ $state.result | Select-Object hotkey, hotkeyActive, clipboardHotkey, clipboardHo
 $state.result.pins | Select-Object id, x, y, imageWidth, imageHeight, zoom, ocrStatus
 ```
 
+用 `(./pinshot-cli.exe help | ConvertFrom-Json).version` 查看 CLI 版本，用 `(./pinshot-cli.exe status | ConvertFrom-Json).result.version` 查看运行中的主程序版本。2.0 版返回 `2.0.0`。
+
 每条命令输出一行 UTF-8 JSON。成功时读取 `result`，只有 `help` 将命令列表放在顶层的 `commands`。失败时读取 `error.code` 和 `error.message`。在 PowerShell 中用 `$LASTEXITCODE` 获取退出码。
 
 | 退出码 | 含义 |
@@ -33,17 +35,20 @@ $state.result.pins | Select-Object id, x, y, imageWidth, imageHeight, zoom, ocrS
 | `help` | 返回顶层 `commands` 数组，无需启动主程序 |
 | `status` | 查询窗口、快捷键、启动项、框选进度、剪贴板操作结果、屏幕和贴图列表 |
 | `show` / `hide` / `minimize` | 显示、隐藏到托盘或最小化主窗口，返回状态 |
+| `edit pin` / `edit clipboard` | 显示工具条并开始录入「截图并贴图」或「仅截图」快捷键，返回状态。要直接修改组合，可使用下方 `hotkey` 命令 |
+| `menu settings` / `menu startup` | 显示工具条并打开齿轮菜单或开机启动子菜单，返回状态。仅打开菜单不会修改启动项。若指针未移入，菜单约 1 秒后收起。移入后离开两级菜单约 0.3 秒也会收起，可用 `status` 复查 `openMenu` |
 | `hotkey Ctrl+Alt+A` | 注册并尝试保存快捷键，返回状态。请同时检查 `hotkeyActive` 和 `hotkeyStorage` |
 | `hotkey clipboard Alt+Shift+A` | 单独设置仅复制快捷键。返回 `clipboardHotkey`、`clipboardHotkeyActive` 和 `clipboardHotkeyStorage`，含义与贴图快捷键相同 |
 | `tray repair` | 检查并重新注册缺失的托盘图标，返回状态。失败时返回 `tray_unavailable`，可用 `show` 找回窗口 |
 | `capture clipboard select` | 启动仅复制框选。返回 `selecting` 和 `mode`，轮询 `status` 判断结果 |
 | `capture clipboard full` / `capture clipboard X Y WIDTH HEIGHT` | 全屏或指定区域仅复制，成功返回尺寸和复制结果，不产生贴图 |
-| `startup on` / `startup off` | 为当前用户开启或关闭登录自启动，返回状态。重复调用不会重复创建快捷方式 |
+| `startup on` / `startup off` | 为当前用户开启或关闭登录自启动，返回状态。重复调用不会重复创建快捷方式。若识别到旧版启动项，`startup on` 将它更新为 `PinShot.lnk`，`startup off` 可直接关闭。查询 `status` 不会修改文件 |
 | `startup on confirm` / `startup off confirm` | 显式请求 Windows 文件操作界面处理启动项，可能需要用户确认。仅在交互桌面使用，客户端最多等待 180 秒 |
 | `capture select` | 启动交互框选，立即返回 `selecting` 和 `mode`。轮询 `status`，查看 `lastSelection` 和 `lastSelectedId` |
-| `cancel` | 取消当前框选、快捷键录入或关闭确认，返回状态。无待取消操作时返回 `not_selecting` |
+| `cancel` | 关闭设置菜单，或取消当前框选、快捷键录入或关闭确认，返回状态。无待取消操作时返回 `not_selecting` |
 | `capture full` | 截取整个虚拟桌面，返回贴图与复制结果 |
 | `capture X Y WIDTH HEIGHT` | 无需鼠标，截取指定矩形，最小 2 × 2 像素，返回贴图与复制结果 |
+| `move toolbar X Y` | 显示并移动工具条，左上角须位于屏幕内。例如 `move toolbar 100 80`，返回含 `toolbar` 的状态 |
 | `move ID X Y` | 设置贴图左上角，保留至少一部分在屏幕内，返回贴图信息 |
 | `zoom ID PERCENT` | 缩放显示，范围为整数 1–400，100 恢复原始大小，返回贴图信息 |
 | `copy ID` | 复制原始图片，返回贴图信息 |
@@ -55,6 +60,21 @@ $state.result.pins | Select-Object id, x, y, imageWidth, imageHeight, zoom, ocrS
 **注意**　`close all` 和 `quit` 会直接关闭贴图，不再弹出确认。需要保留贴图时，用 `cancel` 取消窗口里待确认的批量操作。只有需要用户通过 Windows 确认启动项变更时才使用 `startup on confirm` 或 `startup off confirm`。
 
 ## 示例
+
+### 查看工具条状态和修改快捷键
+
+```powershell
+$cli = '.\pinshot-cli.exe'
+$state = & $cli status | ConvertFrom-Json
+if (-not $state.ok) { throw $state.error.code }
+$state.result | Select-Object hotkey, clipboardHotkey, editingMode, openMenu, startupState
+& $cli menu startup
+& $cli cancel
+& $cli edit clipboard
+& $cli hotkey clipboard Alt+Shift+A
+```
+
+最后一条命令会尝试保存新的「仅截图」快捷键。成功后检查 `clipboardHotkeyActive`、`clipboardHotkeyStorage` 和 `editingMode`。组合被占用或重复时，原快捷键不变，可重新提交或用 `cancel` 结束录入。要直接修改开机启动设置，可调用 `startup on` 或 `startup off`。工具条右上角横线对应 `minimize`，右下角 × 和 Alt + F4 对应 `hide`。隐藏到托盘后 `visible=false`，贴图和快捷键保留。用 `show` 恢复工具条，`quit` 才会退出进程。
 
 ### 识别已有贴图，不改剪贴板
 
@@ -127,6 +147,7 @@ $state | Select-Object selecting, lastSelectionMode, lastSelection, lastSelected
 
 | 字段 | 读法 |
 | --- | --- |
+| `version` | 主程序版本号，旧版本可能没有这个字段 |
 | `desktop`、`screens[]` | 虚拟桌面和每台显示器的 `x`、`y`、`width`、`height` |
 | `pins[]` | 贴图的 `id`、位置、大小和 `zoom` 百分比。显示尺寸包含每边 1 像素的边框，原图尺寸看 `imageWidth` 和 `imageHeight` |
 | `pins[].ocrStatus` | `none`、`pending`、`ok`、复制问题或识别错误码，不含正文 |
@@ -134,6 +155,8 @@ $state | Select-Object selecting, lastSelectionMode, lastSelection, lastSelected
 | `lastSelection`、`lastSelectedId` | `none`、`pending`、`completed`、`cancelled` 或 `failed`。贴图模式完成后读取编号 |
 | `lastCopy` | 最近一次复制尝试的结果，取值为 `none`、`ok` 或 `clipboard_busy` |
 | `visible`、`minimized` | 主窗口是否可见、是否最小化 |
+| `toolbar` | 可见工具条的 `x`、`y`、`width` 和 `height`，隐藏或最小化时为 `null` |
+| `openMenu` | 设置菜单为 `settings`，开机启动子菜单为 `startup`，未展开为 `null` |
 | `editingHotkey`、`editingMode` | 是否正在录入快捷键，编辑对象为 `pin`、`clipboard` 或 `null` |
 | `pendingAction`、`pendingStartup` | 前者为 `close_all`、`quit` 或 `null`，后者为待 Windows 确认的 `on`、`off` 或 `null` |
 | `hotkey`、`clipboardHotkey` | 两组快捷键的当前组合。用 `hotkeyActive`、`clipboardHotkeyActive` 判断是否注册成功 |
@@ -153,6 +176,7 @@ $state | Select-Object selecting, lastSelectionMode, lastSelection, lastSelected
 | `invalid_argument`、`invalid_region`、`offscreen` | 核对参数、尺寸和屏幕边界 |
 | `not_found` | 用 `status` 刷新贴图列表，检查目标是否已关闭 |
 | `selecting`、`busy`、`not_selecting` | 等待当前操作结束，或检查是否还有可取消的操作 |
+| `focus_failed` | 工具条未取得键盘焦点，切换到 pinShot 后重试录入，或使用 `hotkey` 直接指定组合 |
 | `invalid_hotkey`、`hotkey_unavailable`、`hotkey_conflict` | 检查按键格式、系统占用及两组快捷键是否重复 |
 | `tray_unavailable` | 用 `show` 找回主窗口，再尝试 `tray repair` |
 | `startup_failed`、`startup_conflict`、`startup_cancelled` | 检查启动文件夹权限及同名项，尊重用户取消操作的选择 |

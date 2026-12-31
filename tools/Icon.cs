@@ -13,8 +13,8 @@ class IconBuilder
         using (var g = Graphics.FromImage(bmp))
         using (var shape = new GraphicsPath())
         using (var brush = new LinearGradientBrush(new Point(0, 0), new Point(64, 64),
-            Color.FromArgb(154, 222, 255), Color.FromArgb(65, 155, 255)))
-        using (var stroke = new Pen(Color.FromArgb(8, 26, 48), 6))
+            Color.FromArgb(247, 250, 255), Color.FromArgb(180, 208, 241)))
+        using (var stroke = new Pen(Color.FromArgb(52, 67, 87), 6))
         using (var stream = new MemoryStream())
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;

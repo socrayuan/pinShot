@@ -18,7 +18,22 @@ try {
     if ($status.editingHotkey -ne $false -or $status.pendingAction -or $status.pendingStartup) { throw 'Unexpected UI state' }
     if (!$status.clipboardHotkey -or !$status.clipboardHotkeyStorage -or $status.editingMode) { throw 'Clipboard hotkey state' }
     $help = & .\pinshot-cli.exe help | ConvertFrom-Json
+    if ($help.version -ne '2.0.0' -or $status.version -ne $help.version) { throw 'Version mismatch' }
     if ($help.commands -notcontains 'ocr ID [copy]') { throw 'Missing OCR command' }
+    if ($help.commands -notcontains 'menu settings|startup' -or $help.commands -notcontains 'edit pin|clipboard') { throw 'Missing toolbar commands' }
+    if (!$status.toolbar.width -or !$status.toolbar.height) { throw 'Missing toolbar bounds' }
+    $moved = Invoke-PinShot move toolbar 100 80
+    if ($moved.toolbar.x -ne 100 -or $moved.toolbar.y -ne 80) { throw 'Toolbar move failed' }
+    if ((Invoke-PinShot menu settings).openMenu -ne 'settings') { throw 'Settings menu failed' }
+    if ((Invoke-PinShot cancel).openMenu) { throw 'Menu still open' }
+    if ($status.startupState -in 'on','off','other_path') {
+        if ((Invoke-PinShot menu startup).openMenu -ne 'startup') { throw 'Startup menu failed' }
+        if ((Invoke-PinShot cancel).openMenu) { throw 'Submenu still open' }
+    }
+    if ((Invoke-PinShot edit clipboard).editingMode -ne 'clipboard') { throw 'Clipboard editor failed' }
+    if ((Invoke-PinShot cancel).editingHotkey) { throw 'Editor still active' }
+    $badEditor = & .\pinshot-cli.exe edit invalid | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $badEditor.error.code -ne 'invalid_argument') { throw 'Unknown editor accepted' }
     $missingPin = & .\pinshot-cli.exe ocr 1 | ConvertFrom-Json
     if ($LASTEXITCODE -ne 1 -or $missingPin.error.code -ne 'not_found') { throw 'Missing OCR target accepted' }
     if (!(Invoke-PinShot tray repair).trayRegistered) {throw 'Missing tray registration'}

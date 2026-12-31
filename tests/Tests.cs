@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Automation;
 using Image = System.Drawing.Image;
 using Button = System.Windows.Controls.Button;
@@ -25,7 +26,7 @@ namespace PinShot
             var timer = System.Diagnostics.Stopwatch.StartNew();
             while (!done())
             {
-                if (timer.Elapsed.TotalSeconds > 15) throw new TimeoutException("OCR response");
+                if (timer.Elapsed.TotalSeconds > 15) throw new TimeoutException("Waiting for UI or OCR response");
                 Forms.Application.DoEvents();
                 System.Threading.Thread.Sleep(5);
             }
@@ -49,10 +50,24 @@ namespace PinShot
         }
         static void Click(App app, string name)
         {
-            var button = (Button)app.Panel.FindName(name);
+            var button = (Control)app.Panel.FindName(name);
+            if (button is MenuItem)
+            {
+                Click(app, "Settings");
+                if (name == "StartupOn" || name == "StartupOff")
+                    ((MenuItem)app.Panel.FindName("Startup")).IsSubmenuOpen = true;
+                PumpUntil(() => button.IsVisible);
+            }
             Check(button.IsEnabled && button.IsVisible, "unavailable button " + name);
             button.Focus();
-            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (button is MenuItem)
+            {
+                typeof(MenuItem).GetMethod("OnClick", System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic).Invoke(button, null);
+                button.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(() => {}));
+                Check(!((ContextMenu)app.Panel.FindName("Options")).IsOpen, "menu dismissed after " + name);
+            }
+            else button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             app.Panel.UpdateLayout();
         }
 
@@ -82,67 +97,167 @@ namespace PinShot
             Check(ratio >= minimum, a + "/" + b + " contrast " + ratio);
         }
 
+        static void CheckMenuTimeout(Settings config)
+        {
+            var outside = new System.Drawing.Point(-100000, -100000);
+            var pointer = outside;
+            using (var app = new App(config, Fixture, bmp => {}, false, cursorPosition: () => pointer))
+            {
+                var menu = (ContextMenu)app.Panel.FindName("Options");
+                var startup = (MenuItem)app.Panel.FindName("Startup");
+                Has(app.Execute("menu","settings"), "\"openMenu\":\"settings\"");
+                var time = System.Diagnostics.Stopwatch.StartNew();
+                PumpUntil(() => !menu.IsOpen);
+                Check(time.ElapsedMilliseconds >= 900, "grace period to enter settings");
+                Has(app.Execute("status"), "\"openMenu\":null");
+                PumpUntil(() => !menu.IsVisible);
+                Has(app.Execute("menu","startup"), "\"openMenu\":\"startup\"");
+                var popup = (Popup)startup.Template.FindName("PART_Popup", startup);
+                PumpUntil(() => popup.IsOpen && popup.Child.IsVisible);
+                var inMenu = startup.PointToScreen(new System.Windows.Point(8, 8));
+                var inSub = popup.Child.PointToScreen(new System.Windows.Point(12, 12));
+                pointer = new System.Drawing.Point((int)inMenu.X, (int)inMenu.Y);
+                time.Restart();
+                PumpUntil(() => time.ElapsedMilliseconds > 1100);
+                Check(menu.IsOpen, "settings stays open on hover");
+                pointer = outside;
+                time.Restart();
+                PumpUntil(() => time.ElapsedMilliseconds > 100);
+                pointer = new System.Drawing.Point((int)inSub.X, (int)inSub.Y);
+                PumpUntil(() => time.ElapsedMilliseconds > 700);
+                Check(menu.IsOpen && startup.IsSubmenuOpen, "crossing to submenu keeps both open");
+                pointer = outside;
+                time.Restart();
+                PumpUntil(() => !menu.IsOpen);
+                Check(time.ElapsedMilliseconds < 900, "leaving both menus dismisses promptly");
+                Has(app.Execute("status"), "\"openMenu\":null");
+            }
+        }
+
+        static bool Glowing(Button button)
+        {
+            var halo = (System.Windows.Shapes.Path)button.Template.FindName("Halo", button);
+            var light = (System.Windows.Shapes.Path)button.Template.FindName("Light", button);
+            var outline = (System.Windows.Shapes.Path)button.Template.FindName("Outline", button);
+            var tint = (Border)button.Template.FindName("Tint", button);
+            if (!light.IsVisible)
+            {
+                Check(outline.Effect == null && !halo.IsVisible, "idle glyph has no glow");
+                return false;
+            }
+            var effect = outline.Effect as System.Windows.Media.Effects.DropShadowEffect;
+            Check(effect != null && effect.ShadowDepth == 0 && effect.BlurRadius > 0, "glow follows stroke");
+            Check(effect.Color.G >= effect.Color.R - 20 && effect.Color.B >= 90, "pale yellow halo");
+            Check(halo.IsVisible && halo.Data == outline.Data && halo.Opacity > 0 && effect.Opacity == 1 &&
+                ((System.Windows.Media.SolidColorBrush)halo.Stroke).Color == effect.Color, "stronger halo uses same yellow");
+            Check(light.Stroke == button.FindResource("Recording") && light.Data == outline.Data, "matching gradient stroke");
+            Check(tint.Background == System.Windows.Media.Brushes.Transparent, "recording keeps clear background");
+            return true;
+        }
+
+        static void CheckAlignment(Window panel)
+        {
+            var settings = (Button)panel.FindName("Settings");
+            var gear = (System.Windows.Shapes.Path)settings.Content;
+            var expected = gear.TransformToAncestor(panel).TransformBounds(gear.RenderedGeometry.Bounds);
+            foreach (var name in new[] { "Edit", "ClipEdit" })
+            {
+                var button = (Button)panel.FindName(name);
+                var path = (System.Windows.Shapes.Path)button.Template.FindName("Outline", button);
+                var actual = path.TransformToAncestor(panel).TransformBounds(path.RenderedGeometry.Bounds);
+                Check(expected.Height > 0 && actual.Top == expected.Top && actual.Bottom == expected.Bottom &&
+                    gear.StrokeThickness == path.StrokeThickness, "aligned toolbar strokes: " + name);
+            }
+        }
+
         static void CheckPanel(App app)
         {
             var panel = app.Panel;
-            foreach (string bg in new[] { "Surface", "PanelFill" })
-            {
-                foreach (string fg in new[] { "Ink", "Muted", "Accent", "Error" })
-                    Contrast(panel, fg, bg);
-                Contrast(panel, "Ring", bg, 3);
-                Contrast(panel, "ControlEdge", bg, 3);
-            }
-            Contrast(panel, "Ink", "KeyFill");
+            foreach (string fg in new[] { "Ink", "Muted", "Accent", "Error" }) Contrast(panel, fg, "Surface");
+            Contrast(panel, "Ink", "Soft");
             Contrast(panel, "Accent", "Soft");
-            Contrast(panel, "OnAccent", "Accent");
-            Contrast(panel, "OnAccent", "Error");
             Contrast(panel, "Error", "Alert");
-            Check(panel.Title == "pinShot" && panel.FindName("Select") == null && panel.FindName("Full") == null,
-                "settings-only panel");
-            Check(panel.AllowsTransparency && ((Border)panel.Content).CornerRadius.TopLeft >= 10, "round window");
-            foreach (var id in new[] { "Min", "Hide", "ClipEdit", "Edit", "Startup", "Quit" })
+            CheckAlignment(panel);
+            Contrast(panel, "GoldEdge", "Surface", 3);
+            var gradient = (System.Windows.Media.LinearGradientBrush)panel.FindResource("Recording");
+            foreach (var stop in gradient.GradientStops)
             {
-                var control = (Control)panel.FindName(id);
-                Check(control.ActualHeight >= 44 && control.ActualWidth >= 44, id + " target");
-                Check(control.FocusVisualStyle != null && control.Focusable &&
+                var color = stop.Color;
+                Check(color.G >= color.R - 20 && color.B >= 110, "pale yellow recording gradient");
+                double light = .2126 * Linear(color.R) + .7152 * Linear(color.G) + .0722 * Linear(color.B);
+                Check((light + .05) / (Luminance(panel, "GoldEdge") + .05) > 2, "light stroke stands out from gold edge");
+            }
+            Check(panel.Title == "pinShot" && panel.ActualWidth <= 165 && panel.ActualHeight <= 43, "floating toolbar");
+            Check(panel.AllowsTransparency && ((Border)panel.Content).CornerRadius.TopLeft >= 8, "round window");
+            int index = 0;
+            foreach (var id in new[] { "Edit", "ClipEdit", "Settings", "Min", "Close" })
+            {
+                var control = (Button)panel.FindName(id);
+                int size = index < 3 ? 39 : 19;
+                Check(control.ActualHeight >= size && control.ActualWidth >= size, id + " target");
+                Check(control.TabIndex == index++ && control.FocusVisualStyle != null && control.Focusable &&
                     !string.IsNullOrEmpty(AutomationProperties.GetName(control)), id + " keyboard and accessibility");
             }
             var clip = (Button)panel.FindName("ClipEdit");
             var edit = (Button)panel.FindName("Edit");
-            var hint = (TextBlock)panel.FindName("KeyHint");
+            var hint = (TextBlock)panel.FindName("Footer");
+            var menu = (ContextMenu)panel.FindName("Options");
+            var startup = (MenuItem)panel.FindName("Startup");
             Check(AutomationProperties.GetAcceleratorKey(edit) == "Ctrl+Shift+F21", "accelerator label");
-            Check(edit.TabIndex < clip.TabIndex, "keyboard order");
-            Check(!((Button)panel.FindName("Clear")).IsVisible, "hide empty bulk action");
-            var scroll = (ScrollViewer)panel.FindName("ContentScroll");
-            double max = scroll.MaxHeight;
-            Check(panel.ActualWidth <= 380 && panel.ActualHeight <= 320, "compact window");
-            Check(!hint.IsVisible && !((TextBlock)panel.FindName("StartupHint")).IsVisible, "compact normal rows");
-            scroll.MaxHeight = 148;
-            panel.UpdateLayout();
-            Check(scroll.ScrollableHeight > 0 && scroll.ScrollableWidth == 0, "short work area");
-            scroll.MaxHeight = max;
-            panel.UpdateLayout();
+            Has((string)((ToolTip)edit.ToolTip).Content, "Ctrl+Shift+F21");
+            Has((string)((ToolTip)clip.ToolTip).Content, "Ctrl+Shift+F19");
+            var tip = (ToolTip)edit.ToolTip;
+            tip.PlacementTarget = edit;
+            tip.Placement = PlacementMode.Top;
+            tip.VerticalOffset = -5;
+            tip.IsOpen = true;
+            PreviewGroup("hover", panel, tip);
+            tip.IsOpen = false;
+            Has(app.Execute("menu","unknown"), "invalid_argument");
+            Has(app.Execute("edit","unknown"), "invalid_argument");
+            Has(app.Execute("menu","startup"), "\"openMenu\":\"startup\"");
+            Has(app.Execute("cancel"), "\"openMenu\":null");
+            PumpUntil(() => !menu.IsVisible);
+            Click(app, "Settings");
+            Has(app.Execute("status"), "\"openMenu\":\"settings\"");
+            PumpUntil(() => menu.IsVisible);
+            Check(menu.Items.Count == 4 && !((MenuItem)panel.FindName("Clear")).IsEnabled, "three options and separator");
+            Preview(menu, "panel-settings");
+            Has(app.Execute("cancel"), "\"openMenu\":null");
+            Has(app.Execute("menu","startup"), "\"openMenu\":\"startup\"");
+            PumpUntil(() => ((MenuItem)panel.FindName("StartupOff")).IsVisible);
+            Check(startup.IsSubmenuOpen && ((MenuItem)panel.FindName("StartupOff")).IsChecked, "startup off");
+            var sub = (Popup)startup.Template.FindName("PART_Popup", startup);
+            Preview((FrameworkElement)sub.Child, "panel-startup");
+            PreviewGroup("settings", panel, menu, (FrameworkElement)sub.Child);
+            Has(app.Execute("cancel"), "\"openMenu\":null");
+            PumpUntil(() => !menu.IsVisible);
             Click(app,"Edit");
             Has(app.Execute("status"), "\"editingHotkey\":true");
-            Check(((TextBlock)panel.FindName("Change")).IsVisible, "recording cancel is visible");
+            Check(Glowing(edit) && !Glowing(clip) && hint.IsVisible, "single recording indicator");
+            Preview(panel, "panel-recording");
+            PreviewGroup("recording", panel, (FrameworkElement)((Popup)panel.FindName("Notice")).Child);
             Press(panel,Key.A);
             panel.UpdateLayout();
-            Check(hint.IsVisible, "invalid shortcut is visible");
-            Check(hint.Text.Contains("Ctrl") && AutomationProperties.GetHelpText(edit) == hint.Text, "inline validation");
-            Preview(panel, "panel-recording");
+            Check(hint.IsVisible && hint.Text.Contains("Ctrl") && AutomationProperties.GetHelpText(edit) == hint.Text, "invalid shortcut feedback");
             Press(panel,Key.Escape);
             Has(app.Execute("status"), "\"editingHotkey\":false");
-            Check(!hint.Text.Contains("Ctrl") && !hint.IsVisible, "inline error clears");
-            Click(app, "Edit");
+            PumpUntil(() => !hint.IsVisible);
+            Check(!Glowing(edit), "inline error clears");
+            Has(app.Execute("edit","pin"), "\"editingMode\":\"pin\"");
             Press(panel,Key.Tab);
             Has(app.Execute("status"), "\"editingHotkey\":false");
             Click(app, "Edit");
             Has(app.Execute("cancel"), "\"editingHotkey\":false");
             Click(app, "ClipEdit");
             Has(app.Execute("status"), "\"editingMode\":\"clipboard\"");
+            PreviewGroup("clipboard-recording", panel);
             Press(panel,Key.A);
-            Check(((TextBlock)panel.FindName("ClipKeyHint")).IsVisible && !hint.IsVisible, "clipboard error in correct row");
+            Check(hint.IsVisible && Glowing(clip) && !Glowing(edit), "clipboard error and gradient");
             Press(panel,Key.F18);
+            PumpUntil(() => !hint.IsVisible);
+            Check(!Glowing(clip), "saved shortcut ends recording");
+            Has((string)((ToolTip)clip.ToolTip).Content, "F18");
             Has(app.Execute("status"), "\"clipboardHotkey\":\"F18\"");
             Has(app.Execute("status"), "\"hotkey\":\"Ctrl+Shift+F21\"");
             Has(app.Execute("hotkey","clipboard","Shift+Ctrl+F21"), "hotkey_conflict");
@@ -150,6 +265,10 @@ namespace PinShot
             Has(app.Execute("hotkey","clipboard","F12"), "invalid_hotkey");
             Has(app.Execute("hotkey","clipboard","Ctrl+Shift+F20"), "\"clipboardHotkeyActive\":true");
             Has(app.Execute("tray","repair"), "tray_unavailable");
+            Has(app.Execute("move","toolbar","999999","0"), "offscreen");
+            Has(app.Execute("move","toolbar","0","25"), "\"toolbar\":{\"x\":0,\"y\":25,");
+            Has(app.Execute("minimize"), "\"toolbar\":null");
+            Has(app.Execute("show"), "\"visible\":true");
         }
         static Bitmap Fixture(Rectangle r)
         {
@@ -257,11 +376,39 @@ namespace PinShot
             }
         }
 
-        static void Preview(Window panel, string name)
+        // Render only our own WPF surfaces, preserving the actual popup positions.
+        static void PreviewGroup(string name, params FrameworkElement[] parts)
+        {
+            var bounds = Rect.Empty;
+            var visual = new System.Windows.Media.DrawingVisual();
+            using (var context = visual.RenderOpen())
+            {
+                foreach (var part in parts)
+                {
+                    part.UpdateLayout();
+                    var origin = parts[0].PointFromScreen(part.PointToScreen(new System.Windows.Point()));
+                    var area = new Rect(origin, part.RenderSize);
+                    bounds.Union(area);
+                    context.DrawRectangle(new System.Windows.Media.VisualBrush(part), null, area);
+                }
+            }
+            visual.Offset = new Vector(-bounds.X, -bounds.Y);
+            var bmp = new RenderTargetBitmap((int)Math.Ceiling(bounds.Width * 2), (int)Math.Ceiling(bounds.Height * 2),
+                192, 192, System.Windows.Media.PixelFormats.Pbgra32);
+            bmp.Render(visual);
+            SavePreview(bmp, name);
+        }
+
+        static void Preview(FrameworkElement panel, string name)
         {
             panel.UpdateLayout();
             var bmp = new RenderTargetBitmap((int)Math.Ceiling(panel.ActualWidth),(int)Math.Ceiling(panel.ActualHeight),96,96,System.Windows.Media.PixelFormats.Pbgra32);
             bmp.Render(panel);
+            SavePreview(bmp, name);
+        }
+
+        static void SavePreview(RenderTargetBitmap bmp, string name)
+        {
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(bmp));
             using (var file = File.Create("obj/" + name + ".png")) encoder.Save(file);
@@ -289,6 +436,8 @@ namespace PinShot
                 if (!requireRegistration && app.Execute("status").Contains("\"trayError\":5"))
                 {
                     Has(app.Execute("hide"), "tray_unavailable");
+                    Click(app, "Close");
+                    Check(!app.Stopping && app.Panel.IsVisible, "tray failure leaves toolbar reachable");
                     Has(app.Execute("status"), "\"visible\":true");
                     Console.WriteLine("PASS: denied tray registration keeps window accessible. Run --tray-test in the install directory for Explorer integration.");
                     return;
@@ -306,14 +455,18 @@ namespace PinShot
                 Has(app.Execute("tray","repair"), "\"trayRegistered\":true");
                 SendMessage(handle, 0x8000 + 54, IntPtr.Zero, new IntPtr((1 << 16) | 0x400));
                 Has(app.Execute("status"), "\"visible\":true");
-                Click(app, "Hide");
+                Click(app, "Close");
                 Has(app.Execute("status"), "\"visible\":false");
+                Check(!app.Stopping, "close keeps tray alive");
                 SendMessage(handle, 0x8000 + 54, IntPtr.Zero, new IntPtr((1 << 16) | 0x401));
                 Has(app.Execute("status"), "\"visible\":true");
                 app.Panel.Close();
-                app.Panel.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(() => {}));
-                Has(app.Execute("status"), "\"visible\":false");
-                Check(Notify(2, ref entry), "close to tray preserves Explorer icon");
+                PumpUntil(() => !app.Panel.IsVisible);
+                Has(app.Execute("status"), "\"trayRegistered\":true");
+                Has(app.Execute("show"), "\"visible\":true");
+                Click(app, "Min");
+                Has(app.Execute("status"), "\"minimized\":true");
+                Check(Notify(2, ref entry), "minimize preserves Explorer icon");
             }
         }
 
@@ -386,10 +539,58 @@ namespace PinShot
                     SendMessage(selector.Handle, 0x200, new IntPtr(1), new IntPtr(180 | 110 << 16));
                     selector.DrawToBitmap(output, selector.ClientRectangle);
                     Check(output.GetPixel(60,60).ToArgb() == Color.White.ToArgb(), "untinted selection");
-                    Check(output.GetPixel(60,20).B > 240 && output.GetPixel(60,18).B < 60, "two-tone selection border");
+                    Check(output.GetPixel(60,20).R > 240 && output.GetPixel(60,18).B < 60, "two-tone selection border");
                     output.Save("obj/selection.png", System.Drawing.Imaging.ImageFormat.Png);
                     SendMessage(selector.Handle, 0x202, IntPtr.Zero, new IntPtr(180 | 110 << 16));
                 }
+            }
+        }
+
+        static void CheckStartupNames()
+        {
+            string folder = Directory.CreateDirectory(Path.GetFullPath("obj/links-" + Guid.NewGuid().ToString("N"))).FullName;
+            string current = Path.Combine(folder, Settings.StartupFile);
+            string old = Path.Combine(folder, "旧版工具.lnk");
+            string exe = Path.Combine(folder, "PinShot.exe");
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
+            try
+            {
+                Check(Settings.StartupFile == "PinShot.lnk", "startup filename");
+                dynamic legacy = shell.CreateShortcut(old);
+                legacy.TargetPath = exe;
+                legacy.WorkingDirectory = folder;
+                legacy.Arguments = "--tray";
+                legacy.Description = "旧版工具 · PinShot";
+                legacy.Save();
+                Marshal.FinalReleaseComObject(legacy);
+                var config = new Settings(null, null, current, exe);
+                Check(config.Startup == "on" && File.Exists(old) && !File.Exists(current), "legacy query is read only");
+                config.SetStartup(true);
+                Check(config.Startup == "on" && !File.Exists(old), "one shortcut after migration");
+                dynamic updated = shell.CreateShortcut(current);
+                Check((string)updated.Description == "PinShot" && (string)updated.Arguments == "--tray", "startup metadata");
+                Marshal.FinalReleaseComObject(updated);
+                config.SetStartup(false);
+                Check(!File.Exists(current) && config.Startup == "off", "disable after migration");
+
+                dynamic unrelated = shell.CreateShortcut(old);
+                unrelated.TargetPath = Path.Combine(folder, "Unrelated.exe");
+                unrelated.Arguments = "--tray";
+                unrelated.Description = "旧版工具 · PinShot";
+                unrelated.Save();
+                Marshal.FinalReleaseComObject(unrelated);
+                var fresh = new Settings(null, null, current, exe);
+                Check(fresh.Startup == "off", "ignore unrelated legacy entry");
+                fresh.SetStartup(true);
+                fresh.SetStartup(false);
+                Check(File.Exists(old), "preserve unrelated entry");
+            }
+            finally
+            {
+                Marshal.FinalReleaseComObject(shell);
+                File.Delete(old);
+                File.Delete(current);
+                Directory.Delete(folder);
             }
         }
 
@@ -429,6 +630,7 @@ namespace PinShot
                     wpf.Shutdown();
                     return 0;
                 }
+                CheckStartupNames();
                 CheckCapture();
                 CheckOverlay();
                 string path = Path.GetFullPath("obj/test-key.txt");
@@ -439,6 +641,7 @@ namespace PinShot
                 var clipFile = Path.ChangeExtension(path, "clipboard.txt");
                 File.WriteAllText(clipFile, "Ctrl+Shift+F19");
                 CheckTray(config, false);
+                CheckMenuTimeout(config);
                 CheckOcr(config);
                 string source;
                 Check(config.LoadHotkey(out source) == "Ctrl+Shift+F21" && source == "file", "legacy key");
@@ -468,6 +671,7 @@ namespace PinShot
                 }, false))
                 {
                     Preview(app.Panel, "panel");
+                    PreviewGroup("toolbar", app.Panel);
                     CheckPanel(app);
                     Has(app.Execute("status"), "\"hotkeyActive\":true");
                     Has(app.Execute("status"), "\"startup\":false");
@@ -475,12 +679,14 @@ namespace PinShot
                     Has(app.Execute("startup","on","invalid"), "invalid_argument");
                     Has(app.Execute("startup","on"), "\"startup\":true");
                     Has(app.Execute("startup","on"), "\"startupState\":\"on\"");
-                    var toggle = (System.Windows.Controls.CheckBox)app.Panel.FindName("Startup");
-                    Check(toggle.IsChecked == true, "CLI updates checkbox");
+                    var toggle = (MenuItem)app.Panel.FindName("Startup");
+                    Check(((MenuItem)app.Panel.FindName("StartupOn")).IsChecked, "CLI updates submenu");
                     Check(File.Exists(link), "shortcut created");
-                    toggle.IsChecked = false;
-                    toggle.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-                    Check(config.Startup == "off", "checkbox updates settings");
+                    Click(app, "StartupOff");
+                    Check(config.Startup == "off", "submenu updates settings");
+                    Click(app, "StartupOn");
+                    Check(config.Startup == "on", "submenu enables startup");
+                    Click(app, "StartupOff");
                     Check(!File.Exists(link), "shortcut removed");
                     Has(app.Execute("startup","on","confirm"), "\"startup\":true");
                     Has(app.Execute("startup","off"), "\"startup\":false");
@@ -490,9 +696,9 @@ namespace PinShot
                         Has(app.Execute("startup","on"), "startup_conflict");
                         Has(app.Execute("startup","off"), "startup_conflict");
                         app.Panel.UpdateLayout();
-                        var warning = (TextBlock)app.Panel.FindName("StartupHint");
+                        var warning = (TextBlock)app.Panel.FindName("Footer");
                         Check(warning.IsVisible && !toggle.IsEnabled && warning.Text.Contains("同名"), "show startup conflict");
-                        Preview(app.Panel, "panel-conflict");
+                        Has(app.Execute("menu","startup"), "startup_conflict");
                         Check(Directory.Exists(link), "preserve unrelated entry");
                     }
                     finally { Directory.Delete(link); }
@@ -522,6 +728,7 @@ namespace PinShot
                     Has(app.Execute("status"), "\"imageWidth\":120");
                     Has(app.Execute("move","1","50","30"), "\"x\":50");
                     var pin = Forms.Application.OpenForms.OfType<Pin>().Single();
+                    Check(pin.Text == "pinShot 贴图 #1", "pin window title");
                     var menu = pin.ContextMenuStrip;
                     menu.Show(pin, new System.Drawing.Point(15, 15));
                     menu.Items[0].Select();
@@ -550,8 +757,8 @@ namespace PinShot
                     Has(app.Execute("show"), "\"visible\":true");
                     Click(app, "Clear");
                     Has(app.Execute("status"), "\"pendingAction\":\"close_all\"");
-                    Check(((TextBlock)app.Panel.FindName("Count")).Text == "2 张", "pin count with context");
-                    Preview(app.Panel, "panel-confirm");
+                    Check(((MenuItem)app.Panel.FindName("Clear")).InputGestureText == "2 张", "pin count with context");
+                    Preview((FrameworkElement)((Popup)app.Panel.FindName("Notice")).Child, "panel-confirm");
                     var confirmBar = (StackPanel)app.Panel.FindName("ConfirmBar");
                     Check(confirmBar.IsVisible && confirmBar.ActualWidth >= confirmBar.DesiredSize.Width,
                         "confirmation buttons fit");
@@ -559,6 +766,15 @@ namespace PinShot
                     Press(app.Panel, Key.Escape);
                     Has(app.Execute("status"), "\"pendingAction\":null");
                     Has(app.Execute("status"), "\"id\":1");
+                    Click(app, "Close");
+                    Has(app.Execute("status"), "\"pendingAction\":null");
+                    Has(app.Execute("status"), "\"visible\":false");
+                    Has(app.Execute("status"), "\"id\":2");
+                    Check(!app.Stopping, "hide retains pins and process");
+                    Has(app.Execute("show"), "\"visible\":true");
+                    Click(app, "Quit");
+                    Click(app, "Keep");
+                    Check(!app.Stopping, "keep after menu quit");
                     Click(app, "Quit");
                     Has(app.Execute("status"), "\"pendingAction\":\"quit\"");
                     Has(app.Execute("cancel"), "\"pendingAction\":null");
@@ -599,7 +815,7 @@ namespace PinShot
                     Has(app.Execute("capture","clipboard","0","0","0","1"), "invalid_region");
                     Has(app.Execute("capture","clipboard"), "invalid_argument");
                     Has(app.Execute("capture","clipboard","select"), "\"mode\":\"clipboard\"");
-                    Check(Forms.Application.OpenForms.OfType<Selector>().Single().Text.Contains("仅复制截图"), "capture mode label");
+                    Check(Forms.Application.OpenForms.OfType<Selector>().Single().Text.Contains("仅截图"), "capture mode label");
                     Has(app.Execute("cancel"), "\"lastSelection\":\"cancelled\"");
                     Check(copies == 6, "cancel does not copy");
                     SendMessage(new System.Windows.Interop.WindowInteropHelper(app.Panel).Handle,
@@ -653,20 +869,16 @@ namespace PinShot
                 using (var app = new App(blockedDir, Fixture, bmp => {}, false))
                 {
                     var panel = app.Panel;
-                    var scroll = (ScrollViewer)panel.FindName("ContentScroll");
                     var edit = (Button)panel.FindName("Edit");
-                    var caps = (StackPanel)panel.FindName("Caps");
                     Has(app.Execute("status"), "\"hotkey\":\"Ctrl+Alt+Shift+PrintScreen\"");
-                    Preview(panel, "panel-long");
-                    Check(caps.Children.Count == 4 && ((TextBlock)((Border)caps.Children[3]).Child).Text == "PrtSc",
-                        "PrintScreen compact key label");
+                    Has((string)((ToolTip)edit.ToolTip).Content, "Ctrl+Alt+Shift+PrintScreen");
                     Check(AutomationProperties.GetName(edit).Contains("PrintScreen"), "spoken shortcut stays complete");
-                    scroll.MaxHeight = 148;
-                    panel.UpdateLayout();
-                    var pencil = (FrameworkElement)panel.FindName("Pencil");
-                    var end = pencil.TranslatePoint(new System.Windows.Point(pencil.ActualWidth, 0), edit);
-                    Check(scroll.ScrollableHeight > 0 && end.X <= edit.ActualWidth &&
-                        edit.TranslatePoint(end, scroll).X <= scroll.ViewportWidth, "long shortcut and pencil fit with scrollbar");
+                    Check(panel.ActualWidth <= 165, "long shortcut keeps compact layout");
+                    Click(app, "Close");
+                    Check(!app.Stopping && !panel.IsVisible, "close hides when no pins remain");
+                    Has(app.Execute("show"), "\"visible\":true");
+                    Click(app, "Quit");
+                    Check(app.Stopping, "menu quit exits when no pins remain");
                 }
                 File.Delete(portable);
                 File.Delete(Path.ChangeExtension(portable, "clipboard.txt"));

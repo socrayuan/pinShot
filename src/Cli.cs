@@ -13,7 +13,7 @@ namespace PinShot
             {
                 if (args.Length == 0 || args[0] == "help" || args[0] == "--help")
                 {
-                    Console.WriteLine(Protocol.Json(new { ok = true, commands = Protocol.Commands }));
+                    Console.WriteLine(Protocol.Json(new { ok = true, version = Protocol.Version, commands = Protocol.Commands }));
                     return 0;
                 }
                 string reply = Protocol.Call(args);

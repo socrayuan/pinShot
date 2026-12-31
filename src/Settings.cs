@@ -9,7 +9,10 @@ namespace PinShot
     sealed class Settings
     {
         readonly string file, portable, link, exe;
-        const string Description = "浮光截图 · PinShot";
+        const string Description = "PinShot";
+        internal const string StartupFile = Description + ".lnk";
+        string legacyLink;
+        bool checkedLegacy;
 
         public static Settings ForUser(string executable = null)
         {
@@ -20,7 +23,7 @@ namespace PinShot
             return new Settings(
                 string.IsNullOrEmpty(local) ? null : Path.Combine(local, "PinShot", "hotkey.txt"),
                 Path.Combine(Path.GetDirectoryName(executable), "PinShot." + id + ".hotkey.txt"),
-                string.IsNullOrEmpty(startup) ? null : Path.Combine(startup, "浮光截图.lnk"), executable);
+                string.IsNullOrEmpty(startup) ? null : Path.Combine(startup, StartupFile), executable);
         }
 
         public Settings(string file, string portable, string link, string exe)
@@ -84,7 +87,7 @@ namespace PinShot
         }
 
         // Only manage our own shortcut in the current user's Windows Startup folder.
-        string InspectLink(string path, bool write)
+        string InspectLink(string path, bool write, string previousPath = null)
         {
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
             try
@@ -100,8 +103,14 @@ namespace PinShot
                         shortcut.Description = Description;
                         shortcut.Save();
                     }
-                    if (shortcut.Description != Description || shortcut.Arguments != "--tray") return "conflict";
-                    return string.Equals((string)shortcut.TargetPath, exe, StringComparison.OrdinalIgnoreCase)
+                    string target = shortcut.TargetPath;
+                    string expected = previousPath == null ? Description : Path.GetFileNameWithoutExtension(previousPath) + " · " + Description;
+                    if (shortcut.Description != expected || shortcut.Arguments != "--tray") return "conflict";
+                    if (previousPath != null &&
+                        (!string.Equals(Path.GetFileName(target), "PinShot.exe", StringComparison.OrdinalIgnoreCase) ||
+                         !string.Equals((string)shortcut.WorkingDirectory, Path.GetDirectoryName(target), StringComparison.OrdinalIgnoreCase)))
+                        return "conflict";
+                    return string.Equals(target, exe, StringComparison.OrdinalIgnoreCase)
                         ? "on" : "other_path";
                 }
                 finally { Marshal.FinalReleaseComObject(shortcut); }
@@ -109,30 +118,62 @@ namespace PinShot
             finally { Marshal.FinalReleaseComObject(shell); }
         }
 
-        public string Startup
+        string LinkState(string path, string previousPath = null)
         {
-            get
+            try
             {
-                if (link == null || !Directory.Exists(Path.GetDirectoryName(link))) return "unavailable";
+                if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                    return "conflict";
+                return InspectLink(path, false, previousPath);
+            }
+            catch (FileNotFoundException) { return "off"; }
+            catch (Exception) { return "unavailable"; }
+        }
+
+        // Earlier releases used a four-character shortcut name as the description prefix.
+        // Identify it once, then revalidate ownership on every read. Queries never rename files.
+        string StartupState(out string active)
+        {
+            active = link;
+            if (link == null || !Directory.Exists(Path.GetDirectoryName(link))) return "unavailable";
+            string state = LinkState(link);
+            if (state != "off" || Path.GetFileName(link) != StartupFile) return state;
+            if (!checkedLegacy)
+            {
                 try
                 {
-                    var attributes = File.GetAttributes(link);
-                    if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
-                        return "conflict";
-                    return InspectLink(link, false);
+                    string found = null;
+                    foreach (string candidate in Directory.EnumerateFiles(Path.GetDirectoryName(link), "*.lnk"))
+                    {
+                        if (Path.GetFileNameWithoutExtension(candidate).Length != 4) continue;
+                        string previous = LinkState(candidate, candidate);
+                        if (previous != "on" && previous != "other_path") continue;
+                        if (found != null) return "conflict";
+                        found = candidate;
+                    }
+                    legacyLink = found;
+                    checkedLegacy = true;
                 }
-                catch (FileNotFoundException) { return "off"; }
                 catch (Exception) { return "unavailable"; }
             }
+            if (legacyLink == null) return "off";
+            state = LinkState(legacyLink, legacyLink);
+            if (state != "off") active = legacyLink;
+            return state;
+        }
+
+        public string Startup
+        {
+            get { string active; return StartupState(out active); }
         }
 
         // Use the Windows file-operation dialog only on an explicit interactive request.
         // The screenshot process stays unelevated. Windows handles permission and cancellation.
-        void InteractiveChange(bool enabled)
+        void InteractiveChange(bool enabled, string active)
         {
             if (!enabled)
             {
-                FileSystem.DeleteFile(link, UIOption.AllDialogs, RecycleOption.SendToRecycleBin, UICancelOption.ThrowException);
+                FileSystem.DeleteFile(active, UIOption.AllDialogs, RecycleOption.SendToRecycleBin, UICancelOption.ThrowException);
                 return;
             }
             string temp = Path.Combine(Path.GetDirectoryName(exe), "PinShot-" + Guid.NewGuid().ToString("N") + ".lnk");
@@ -146,16 +187,33 @@ namespace PinShot
 
         public void SetStartup(bool enabled, bool interactive = false)
         {
-            string current = Startup;
+            string active;
+            string current = StartupState(out active);
             string desired = enabled ? "on" : "off";
-            if (current == desired) return;
+            if (current == desired && active == link) return;
             if (current == "conflict") throw new Fault("startup_conflict", "启动文件夹已有同名快捷方式，未修改。");
             if (current == "unavailable") throw new Fault("startup_failed", "无法访问当前用户的 Windows 启动文件夹。");
             try
             {
-                if (interactive) InteractiveChange(enabled);
-                else if (enabled) InspectLink(link, true);
-                else File.Delete(link);
+                // Move before refreshing the target so a failed migration cannot leave two login entries.
+                bool migrate = enabled && active != link;
+                if (migrate)
+                {
+                    if (interactive) FileSystem.MoveFile(active, link, UIOption.AllDialogs, UICancelOption.ThrowException);
+                    else File.Move(active, link);
+                }
+                try
+                {
+                    if (interactive) InteractiveChange(enabled, active);
+                    else if (enabled) InspectLink(link, true);
+                    else File.Delete(active);
+                }
+                catch
+                {
+                    if (migrate && LinkState(link, active) == current)
+                        File.Move(link, active);
+                    throw;
+                }
             }
             catch (OperationCanceledException) { throw new Fault("startup_cancelled", "已取消修改开机启动设置。"); }
             catch (Exception ex)

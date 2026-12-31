@@ -1,12 +1,18 @@
 using System;
 using System.IO;
 using System.IO.Pipes;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
+
+[assembly: AssemblyProduct("pinShot")]
+[assembly: AssemblyVersion(PinShot.Protocol.Version + ".0")]
+[assembly: AssemblyFileVersion(PinShot.Protocol.Version + ".0")]
+[assembly: AssemblyInformationalVersion(PinShot.Protocol.Version)]
 
 namespace PinShot
 {
@@ -18,16 +24,18 @@ namespace PinShot
 
     static class Protocol
     {
+        public const string Version = "2.0.0";
         public static readonly string[] Commands = {
             "status", "show", "hide", "minimize", "tray repair", "hotkey Ctrl+Alt+A", "hotkey clipboard Alt+Shift+A",
-            "startup on|off [confirm]", "capture select", "cancel",
+            "edit pin|clipboard", "menu settings|startup", "startup on|off [confirm]", "capture select", "cancel",
             "capture clipboard select", "capture clipboard full", "capture clipboard X Y WIDTH HEIGHT",
-            "capture full", "capture X Y WIDTH HEIGHT", "move ID X Y", "zoom ID PERCENT",
+            "capture full", "capture X Y WIDTH HEIGHT", "move ID X Y", "move toolbar X Y", "zoom ID PERCENT",
             "copy ID", "ocr ID [copy]", "close ID|all", "quit"
         };
 
         static readonly SecurityIdentifier User = WindowsIdentity.GetCurrent().User;
         static readonly int Session = System.Diagnostics.Process.GetCurrentProcess().SessionId;
+        // The pipe protocol and single-instance key remain compatible across product versions.
         public static readonly string Name = "PinShot.v1." + Session + "." + User.Value;
 
         [DllImport("kernel32.dll")]
